@@ -662,6 +662,10 @@ def _videolibrary_onupdate(data):
         if db_item:
             _reset_resume_point(kodi_id, kodi_type, db_item['plex_id'])
         return
+    if kodi_type in (v.KODI_TYPE_SHOW, v.KODI_TYPE_SEASON):
+        # Kodi announces each episode it marks as well: a scrobble of the
+        # show or season too counted every episode twice on the PMS
+        return
     if not db_item:
         LOG.error("Could not find plex_id in plex database for a "
                   "video library update")

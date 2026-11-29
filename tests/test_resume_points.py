@@ -141,6 +141,17 @@ def test_a_play_count_still_sets_the_watched_state(pms, dbs):
     assert pms.scrobbles == [(4, 'watched'), (1, 'unwatched')]
 
 
+@pytest.mark.parametrize('kodi_type', ('tvshow', 'season'))
+def test_a_show_or_season_is_marked_by_its_episodes(pms, kodi_type, monkeypatch):
+    # Kodi announces each episode too: a scrobble of the show as well counted
+    # every episode twice
+    monkeypatch.setattr(kodimonitor.PlexDB, 'item_by_kodi_id',
+                        lambda self, kodi_id, kodi_type: {'plex_id': 3})
+    kodimonitor._videolibrary_onupdate(
+        {'item': {'id': 1, 'type': kodi_type}, 'playcount': 1})
+    assert pms.scrobbles == []
+
+
 def test_an_item_pkc_did_not_sync_is_left_alone(pms, dbs):
     kodimonitor._videolibrary_onupdate({'id': 999, 'type': 'movie'})
     assert pms.scrobbles == []
