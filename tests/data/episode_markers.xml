@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MediaContainer size="1" allowSync="1" identifier="com.plexapp.plugins.library" librarySectionID="2" librarySectionTitle="TV Shows" librarySectionUUID="337993f8-cffb-4e2b-a682-1891fd882c51" mediaTagPrefix="/system/bundle/media/flags/" mediaTagVersion="1792751779">
+<Video ratingKey="6" key="/library/metadata/6" parentRatingKey="4" grandparentRatingKey="3" guid="tv.plex.agents.none://6" parentGuid="tv.plex.agents.none://4" grandparentGuid="tv.plex.agents.none://3" type="episode" title="Episode 2" grandparentKey="/library/metadata/3" parentKey="/library/metadata/4" librarySectionTitle="TV Shows" librarySectionID="2" librarySectionKey="/library/sections/2" grandparentTitle="Kdev Show" parentTitle="Season 1" summary="" index="2" parentIndex="1" thumb="/library/metadata/6/thumb/1795965526" grandparentThumb="/library/metadata/3/thumb/1795965526" duration="600023" addedAt="1795965513" updatedAt="1795965526" createdAtAccuracy="epoch" createdAtTZOffset="0">
+<Media id="4" duration="600023" bitrate="431" width="640" height="360" aspectRatio="1.78" audioChannels="1" audioCodec="aac" videoCodec="h264" videoResolution="sd" container="mkv" videoProfile="constrained baseline">
+<Part id="4" key="/library/parts/4/1795965513/file.mkv" duration="600023" file="/media/shows/Kdev Show/Season 01/Kdev Show S01E02.mkv" size="32291089" container="mkv" videoProfile="constrained baseline">
+<Stream id="7" streamType="1" codec="h264" index="0" bitrate="431" language="English" languageTag="en" languageCode="eng" bitDepth="8" chromaLocation="left" chromaSubsampling="4:2:0" codedHeight="368" codedWidth="640" colorRange="tv" frameRate="10.000" hasScalingMatrix="0" height="360" level="22" profile="constrained baseline" refFrames="1" scanType="progressive" width="640" displayTitle="SD" extendedDisplayTitle="SD (H.264 Constrained Baseline)">
+</Stream>
+<Stream id="8" streamType="2" selected="1" codec="aac" index="1" channels="1" language="English" languageTag="en" languageCode="eng" samplingRate="44100" displayTitle="English (AAC Mono)" extendedDisplayTitle="English (AAC Mono)">
+</Stream>
+</Part>
+</Media>
+<Image alt="Episode 2" type="coverPoster" url="/library/metadata/3/thumb/1795965526" />
+<Image alt="Episode 2" type="snapshot" url="/library/metadata/6/thumb/1795965526" />
+<UltraBlurColors topLeft="450503" topRight="0605f8" bottomRight="0305fa" bottomLeft="b20101" />
+<Marker id="961" type="intro" startTimeOffset="5000" endTimeOffset="40000" /><Marker id="963" type="credits" startTimeOffset="300000" endTimeOffset="310000" /><Marker id="962" type="credits" startTimeOffset="525000" endTimeOffset="600000" final="1" /></Video>
+</MediaContainer>

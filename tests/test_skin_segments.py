@@ -1,10 +1,13 @@
 """The Plex markers of the playing item for a skin that shows its own skip
 buttons (resources/lib/skin_segments.py, Nightcity's docs/segments.md)."""
+import os
 import types
+import xml.etree.ElementTree as ET
 
 import pytest
 
 from resources.lib import skin_segments, skip_plex_markers
+from resources.lib.plex_api import API
 
 from . import conftest
 
@@ -24,6 +27,21 @@ def home(monkeypatch):
     monkeypatch.setattr(skin_segments.xbmc, 'getSkinDir', lambda: 'skin.nightcity', raising=False)
     yield builtins
     conftest.PROPERTIES.clear()
+
+
+def test_properties_of_a_recorded_answer():
+    """/library/metadata/6?includeMarkers=1 of kdev's Plex 1.43 with an intro, credits in the
+    middle and the final credits added (Plex detects them only with Plex Pass)."""
+    path = os.path.join(os.path.dirname(__file__), 'data', 'episode_markers.xml')
+    video = ET.parse(path).getroot()[0]
+    assert skin_segments.skin_properties('6', API(video).markers()) == {
+        'segments.provider': 'plugin.video.plexkodiconnect',
+        'segments.item': '6',
+        'segments.intro.start': '5',
+        'segments.intro.end': '40',
+        'segments.outro.start': '525',
+        'segments.outro.end': '600',
+    }
 
 
 def test_properties_of_the_markers():
