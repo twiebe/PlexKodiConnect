@@ -105,7 +105,9 @@ class KodiMonitor(xbmc.Monitor):
             # Allow network to wake up
             self.waitForAbort(10)
             app.CONN.online = False
+            app.SYNC.run_resume_sync = True
         elif method == "GUI.OnScreensaverDeactivated":
+            app.SYNC.run_resume_sync = True
             if utils.settings('dbSyncScreensaver') == "true":
                 self.waitForAbort(5)
                 app.SYNC.run_lib_scan = 'full'

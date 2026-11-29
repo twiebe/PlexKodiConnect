@@ -182,6 +182,7 @@ class Sync(backgroundthread.KillableThread):
         playlist_monitor = None
         initial_sync_done = False
         last_websocket_processing = 0
+        last_resume_sync = timing.unix_timestamp()
         # Link to Websocket queue
         queue = app.APP.websocket_queue
 
@@ -273,6 +274,15 @@ class Sync(backgroundthread.KillableThread):
                     LOG.info('Doing scheduled full library scan')
                     self.start_library_sync()
                 else:
+                    if (not app.APP.is_playing_video and
+                            (app.SYNC.run_resume_sync or
+                             now - last_resume_sync > library_sync.RESUME_SYNC_INTERVAL)):
+                        app.SYNC.run_resume_sync = False
+                        last_resume_sync = now
+                        try:
+                            library_sync.sync_resume_points()
+                        except Exception:
+                            LOG.exception('Could not sync the resume points')
                     # Check back whether we should process something Only do
                     # this once a while (otherwise, potentially many screen
                     # refreshes lead to flickering)

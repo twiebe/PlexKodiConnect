@@ -660,6 +660,67 @@ def _plex_ids_on_pms(plex_ids):
             if child.get('ratingKey')}
 
 
+LISTING_ARGS = {'checkFiles': 0, 'includeExtras': 0, 'includeRelated': 0,
+                'includeReviews': 0, 'skipRefresh': 1}
+
+
+def _listing(url, parameters):
+    """
+    The PMS' answer to URL as XML, None if it did not answer with one
+    """
+    response = DU().downloadUrl(url, parameters=parameters,
+                                return_response=True)
+    status = getattr(response, 'status_code', None)
+    if status != 200:
+        LOG.warn('Could not get %s: %s', url, status or response)
+        return None
+    try:
+        return utils.etree.fromstring(response.content)
+    except utils.ParseError:
+        LOG.error('Could not parse the answer for %s', url)
+        return None
+
+
+def in_progress(section_id, plex_type):
+    """
+    The items of PLEX_TYPE in library section SECTION_ID with a resume point
+    (the watched ones too), as XML, or None
+    """
+    parameters = dict(LISTING_ARGS,
+                      type=v.PLEX_TYPE_NUMBER_FROM_PLEX_TYPE[plex_type],
+                      inProgress=1)
+    return _listing('{server}/library/sections/%s/all' % section_id,
+                    parameters)
+
+
+def playstates(plex_ids):
+    """
+    The items PLEX_IDS as a list of XML elements, EXISTENCE_BATCH_SIZE per
+    request; items the PMS does not have any more are left out. None if the
+    PMS did not answer
+    """
+    items = []
+    plex_ids = list(plex_ids)
+    for start in range(0, len(plex_ids), EXISTENCE_BATCH_SIZE):
+        batch = plex_ids[start:start + EXISTENCE_BATCH_SIZE]
+        xml = _metadata(batch)
+        if xml is None:
+            # E.g. 404 because the PMS does not have one of them any more
+            batch = plex_ids_on_pms(batch)
+            if batch is None:
+                return None
+            xml = _metadata(sorted(batch)) if batch else []
+            if xml is None:
+                return None
+        items.extend(xml)
+    return items
+
+
+def _metadata(plex_ids):
+    return _listing('{server}/library/metadata/%s'
+                    % ','.join(str(x) for x in plex_ids), LISTING_ARGS)
+
+
 def GetAllPlexChildren(key):
     """
     Returns a list (raw xml API dump) of all Plex children for the key.

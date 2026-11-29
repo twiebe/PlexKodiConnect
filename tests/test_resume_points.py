@@ -1,11 +1,14 @@
 """
-Kodi's "Reset resume position" to the PMS (kodimonitor)
+Resume points both ways: Kodi's "Reset resume position" to the PMS
+(kodimonitor), and the PMS' resume points to Kodi between the full syncs
+(library_sync.resume_sync).
 """
 import sqlite3
 
 import pytest
 
 from resources.lib import kodimonitor, plex_functions as PF
+from resources.lib.library_sync import resume_sync
 from tests import plex
 from tests.test_sync_hangs import run_sync
 
@@ -16,16 +19,35 @@ OFFSET = 300000
 @pytest.fixture
 def pms(pkc, dbs, monkeypatch):
     """Movies 1 to 5 synced to Kodi: 1 watched, 2 started, 3 watched and
-    started"""
+    started; the PMS answers the requests of the resume sync from its items"""
     fake = plex.FakePMS([plex.movie(1, view_count=1),
                          plex.movie(2, view_offset=OFFSET),
                          plex.movie(3, view_count=1, view_offset=OFFSET),
                          plex.movie(4),
                          plex.movie(5)]).install(monkeypatch)
     assert run_sync(fake, plex.movie_section()).successful
+    fake.in_progress_fails = False
+    fake.playstate_requests = []
+
+    def in_progress(section_id, plex_type):
+        if fake.in_progress_fails:
+            return None
+        return plex.container(*[m for m in fake.movies.values()
+                                if m.get('viewOffset')])
+
+    def playstates(plex_ids):
+        fake.playstate_requests.append(list(plex_ids))
+        return [fake.movies[x] for x in plex_ids if x in fake.movies]
+
+    monkeypatch.setattr(PF, 'in_progress', in_progress)
+    monkeypatch.setattr(PF, 'playstates', playstates)
+    pkc.SYNC.sections = [plex.plex_section()]
     fake.scrobbles = []
     monkeypatch.setattr(PF, 'scrobble',
                         lambda plex_id, state: fake.scrobbles.append((plex_id, state)))
+    fake.refreshes = []
+    monkeypatch.setattr(resume_sync, 'update_kodi_library',
+                        lambda **kwargs: fake.refreshes.append(kwargs))
     return fake
 
 
@@ -57,6 +79,16 @@ def remove_bookmark(dbs, plex_id):
                 (kodi_id(dbs, plex_id), ))
     con.commit()
     con.close()
+
+
+def set_on_pms(pms, plex_id, **attrib):
+    """Another client changed the playstate of PLEX_ID on the PMS"""
+    item = pms.movies[plex_id]
+    for key, value in attrib.items():
+        if value is None:
+            item.attrib.pop(key, None)
+        else:
+            item.set(key, str(value))
 
 
 def test_the_synced_state(pms, dbs):
@@ -112,3 +144,109 @@ def test_a_play_count_still_sets_the_watched_state(pms, dbs):
 def test_an_item_pkc_did_not_sync_is_left_alone(pms, dbs):
     kodimonitor._videolibrary_onupdate({'id': 999, 'type': 'movie'})
     assert pms.scrobbles == []
+
+
+# The PMS to Kodi
+
+def test_a_resume_point_removed_on_the_pms(pms, dbs):
+    set_on_pms(pms, 3, viewOffset=None)
+    assert resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 3'] == (1, 0)
+    # Asked for the one Kodi still had, not for every item
+    assert pms.playstate_requests == [[3]]
+    assert pms.refreshes == [{'video': True, 'music': False}]
+
+
+def test_a_resume_point_set_on_the_pms(pms, dbs):
+    set_on_pms(pms, 4, viewOffset=120000)
+    set_on_pms(pms, 2, viewOffset=600000)
+    assert resume_sync.sync_resume_points()
+    state = kodi_state(dbs)
+    assert state['Movie 4'] == (0, 120)
+    assert state['Movie 2'] == (0, 600)
+    assert pms.playstate_requests == []
+
+
+def test_unscrobbled_on_the_pms(pms, dbs):
+    set_on_pms(pms, 3, viewOffset=None, viewCount=None, lastViewedAt=None)
+    assert resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 3'] == (0, 0)
+
+
+def test_no_change_no_refresh(pms, dbs):
+    assert resume_sync.sync_resume_points()
+    assert pms.refreshes == []
+    assert pms.playstate_requests == []
+
+
+def test_nothing_is_written_if_the_pms_does_not_answer(pms, dbs):
+    set_on_pms(pms, 3, viewOffset=None)
+    pms.in_progress_fails = True
+    assert not resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 3'] == (1, 300)
+    assert pms.refreshes == []
+
+
+def test_sections_not_synced_are_not_asked(pms, dbs, pkc):
+    pkc.SYNC.sections[0].sync_to_kodi = False
+    set_on_pms(pms, 3, viewOffset=None)
+    assert resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 3'] == (1, 300)
+
+
+# The requests to the PMS
+
+class Response(object):
+    def __init__(self, status_code, plex_ids=()):
+        self.status_code = status_code
+        self.content = ('<MediaContainer>%s</MediaContainer>' % ''.join(
+            '<Video ratingKey="%s"/>' % x for x in plex_ids)).encode()
+
+
+@pytest.fixture
+def requests(monkeypatch):
+    """A PMS with the items 1 to 100 except 7; answers 404 for a request for
+    several items if one is missing"""
+    state = {'have': set(range(1, 101)) - {7}, 'urls': []}
+
+    class DU(object):
+        def downloadUrl(self, url, parameters=None, return_response=False):
+            assert return_response
+            state['urls'].append((url, parameters))
+            if '/library/metadata/' not in url:
+                return Response(200, [2, 3])
+            asked = [int(x) for x in url.rsplit('/', 1)[1].split(',')]
+            if not set(asked) <= state['have']:
+                return Response(404)
+            return Response(200, asked)
+
+    monkeypatch.setattr(PF, 'DU', DU)
+    return state
+
+
+def test_in_progress_asks_for_the_section_with_the_filter(requests):
+    xml = PF.in_progress(2, 'episode')
+    assert [x.get('ratingKey') for x in xml] == ['2', '3']
+    url, parameters = requests['urls'][0]
+    assert url == '{server}/library/sections/2/all'
+    assert parameters['inProgress'] == 1
+    assert parameters['type'] == 4
+
+
+def test_playstates_in_batches(requests):
+    items = PF.playstates(range(1, 61))
+    assert [int(x.get('ratingKey')) for x in items] == \
+        [x for x in range(1, 61) if x != 7]
+
+
+# When the resume sync runs
+
+@pytest.mark.parametrize('method', ('GUI.OnScreensaverDeactivated',
+                                    'System.OnWake'))
+def test_back_at_kodi_the_resume_points_are_synced_at_once(pkc, method,
+                                                            monkeypatch):
+    monitor = kodimonitor.KodiMonitor()
+    monkeypatch.setattr(monitor, 'waitForAbort', lambda timeout=None: False)
+    pkc.SYNC.run_resume_sync = False
+    monitor.onNotification('xbmc', method, 'null')
+    assert pkc.SYNC.run_resume_sync
