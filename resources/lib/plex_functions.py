@@ -693,6 +693,46 @@ def in_progress(section_id, plex_type):
                     parameters)
 
 
+def recently_viewed(section_id, plex_type, number):
+    """
+    The NUMBER items of PLEX_TYPE in library section SECTION_ID viewed last
+    (watched, marked as watched, or with a resume point set), as XML, or None
+    """
+    parameters = dict(LISTING_ARGS,
+                      type=v.PLEX_TYPE_NUMBER_FROM_PLEX_TYPE[plex_type],
+                      sort='lastViewedAt:desc')
+    parameters['X-Plex-Container-Start'] = 0
+    parameters['X-Plex-Container-Size'] = number
+    return _listing('{server}/library/sections/%s/all' % section_id,
+                    parameters)
+
+
+def watched(section_id, plex_type, count_only=False):
+    """
+    The Plex ids of the watched items of PLEX_TYPE in library section
+    SECTION_ID as a set, or only their number; None if the PMS did not answer
+    """
+    parameters = dict(LISTING_ARGS,
+                      type=v.PLEX_TYPE_NUMBER_FROM_PLEX_TYPE[plex_type],
+                      unwatched=0)
+    url = '{server}/library/sections/%s/all' % section_id
+    plex_ids = set()
+    start = 0
+    while True:
+        parameters['X-Plex-Container-Start'] = start
+        parameters['X-Plex-Container-Size'] = 0 if count_only else 500
+        xml = _listing(url, parameters)
+        if xml is None:
+            return None
+        total = utils.cast(int, xml.get('totalSize'))
+        if count_only:
+            return total
+        plex_ids.update(int(x.get('ratingKey')) for x in xml)
+        start += len(xml)
+        if not len(xml) or total is None or start >= total:
+            return plex_ids
+
+
 def playstates(plex_ids):
     """
     The items PLEX_IDS as a list of XML elements, EXISTENCE_BATCH_SIZE per

@@ -39,8 +39,23 @@ def pms(pkc, dbs, monkeypatch):
         fake.playstate_requests.append(list(plex_ids))
         return [fake.movies[x] for x in plex_ids if x in fake.movies]
 
+    def recently_viewed(section_id, plex_type, number):
+        viewed = [m for m in fake.movies.values() if m.get('lastViewedAt')]
+        viewed.sort(key=lambda m: -int(m.get('lastViewedAt')))
+        return plex.container(*viewed[:number])
+
+    fake.watched_requests = []
+
+    def watched(section_id, plex_type, count_only=False):
+        fake.watched_requests.append(count_only)
+        plex_ids = {k for k, m in fake.movies.items() if m.get('viewCount')}
+        return len(plex_ids) if count_only else plex_ids
+
     monkeypatch.setattr(PF, 'in_progress', in_progress)
+    monkeypatch.setattr(PF, 'recently_viewed', recently_viewed)
+    monkeypatch.setattr(PF, 'watched', watched)
     monkeypatch.setattr(PF, 'playstates', playstates)
+    monkeypatch.setattr(resume_sync, 'LAST_SEARCH', {})
     pkc.SYNC.sections = [plex.plex_section()]
     fake.scrobbles = []
     monkeypatch.setattr(PF, 'scrobble',
@@ -160,11 +175,14 @@ def test_an_item_pkc_did_not_sync_is_left_alone(pms, dbs):
 # The PMS to Kodi
 
 def test_a_resume_point_removed_on_the_pms(pms, dbs):
+    set_on_pms(pms, 2, viewOffset=None)
     set_on_pms(pms, 3, viewOffset=None)
     assert resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 2'] == (0, 0)
     assert kodi_state(dbs)['Movie 3'] == (1, 0)
-    # Asked for the one Kodi still had, not for every item
-    assert pms.playstate_requests == [[3]]
+    # Asked for the one Kodi still had and the PMS did not list, not for
+    # every item (3 is one of the items viewed last)
+    assert pms.playstate_requests == [[2]]
     assert pms.refreshes == [{'video': True, 'music': False}]
 
 
@@ -182,6 +200,31 @@ def test_unscrobbled_on_the_pms(pms, dbs):
     set_on_pms(pms, 3, viewOffset=None, viewCount=None, lastViewedAt=None)
     assert resume_sync.sync_resume_points()
     assert kodi_state(dbs)['Movie 3'] == (0, 0)
+
+
+def test_marked_as_watched_on_another_client(pms, dbs):
+    set_on_pms(pms, 4, viewCount=1, lastViewedAt=plex.UPDATED_AT + 50)
+    assert resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 4'] == (1, 0)
+    # The number of watched items is the same now: no search
+    assert pms.watched_requests == [True]
+
+
+def test_marked_as_unwatched_on_another_client(pms, dbs):
+    set_on_pms(pms, 1, viewCount=None, lastViewedAt=None)
+    assert resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 1'] == (0, 0)
+    assert pms.watched_requests == [True, False]
+    assert pms.playstate_requests == [[1]]
+
+
+def test_a_difference_that_stays_is_searched_once(pms, dbs, monkeypatch):
+    # E.g. a watched item the PMS has that is not synced yet
+    set_on_pms(pms, 1, viewCount=None, lastViewedAt=None)
+    monkeypatch.setattr(resume_sync, '_write', lambda *args: False)
+    assert resume_sync.sync_resume_points()
+    assert resume_sync.sync_resume_points()
+    assert pms.watched_requests == [True, False, True]
 
 
 def test_no_change_no_refresh(pms, dbs):
@@ -254,8 +297,7 @@ def test_playstates_in_batches(requests):
 
 @pytest.mark.parametrize('method', ('GUI.OnScreensaverDeactivated',
                                     'System.OnWake'))
-def test_back_at_kodi_the_resume_points_are_synced_at_once(pkc, method,
-                                                            monkeypatch):
+def test_back_at_kodi_the_resume_points_are_synced_at_once(pkc, method, monkeypatch):
     monitor = kodimonitor.KodiMonitor()
     monkeypatch.setattr(monitor, 'waitForAbort', lambda timeout=None: False)
     pkc.SYNC.run_resume_sync = False
