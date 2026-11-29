@@ -66,6 +66,9 @@ class Sync(object):
 
         # Do we need to run a special library scan?
         self.run_lib_scan = None
+        # Sync the resume points of the items in progress now, not only
+        # after library_sync.resume_sync.INTERVAL
+        self.run_resume_sync = False
         # Set if user decided to cancel sync
         self.stop_sync = False
         # Do we check whether we can access a media file?

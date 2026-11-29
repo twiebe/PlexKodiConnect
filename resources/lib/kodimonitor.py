@@ -18,13 +18,15 @@ from . import utils, timing, plex_functions as PF
 from . import json_rpc as js, playlist_func as PL
 from . import backgroundthread, app, variables as v
 from . import skin_segments, skip_plex_markers
-from . import exceptions, art_sizes
+from . import exceptions, art_sizes, kodi_resume
 from . import upnext
 
 LOG = getLogger('PLEX.kodimonitor')
 
 WAIT_BEFORE_INIT_STREAMS = 6
 ADDITIONAL_WAIT_BEFORE_INIT_STREAMS = 10
+# Seconds to wait for Kodi to commit a "Reset resume position" it announced
+RESET_WAIT = 1
 
 
 class KodiMonitor(xbmc.Monitor):
@@ -106,7 +108,9 @@ class KodiMonitor(xbmc.Monitor):
             # Allow network to wake up
             self.waitForAbort(10)
             app.CONN.online = False
+            app.SYNC.run_resume_sync = True
         elif method == "GUI.OnScreensaverDeactivated":
+            app.SYNC.run_resume_sync = True
             if utils.settings('dbSyncScreensaver') == "true":
                 self.waitForAbort(5)
                 app.SYNC.run_lib_scan = 'full'
@@ -377,6 +381,9 @@ class KodiMonitor(xbmc.Monitor):
         status['kodi_type'] = kodi_type
         status['plex_id'] = plex_id
         status['plex_type'] = plex_type
+        # Kodi removes or moves the resume point of what it plays: no reset
+        # by the user. _record_playstate notes it again
+        kodi_resume.forget(plex_id)
         status['playmethod'] = item.playmethod
         status['playcount'] = item.playcount
         status['external_player'] = app.APP.player.isExternalPlayer() == 1
@@ -462,6 +469,8 @@ def _record_playstate(status, ended):
         LOG.debug('No playstate update due to Plex id not found: %s', status)
         return
     time, totaltime, playcount, last_played, reload_skin = _playback_progress(status, ended, db_item)
+    if time:
+        kodi_resume.note(status['plex_id'])
     with kodi_db.KodiVideoDB() as kodidb:
         kodidb.set_resume(db_item['kodi_fileid'],
                           time,
@@ -660,35 +669,83 @@ def _videolibrary_onupdate(data):
         LOG.debug("Item is invalid for a Plex playstate update")
         return
     playcount = data.get('playcount')
-    if playcount is None:
-        # "Reset resume position"
-        # Kodi might set as watched or unwatched!
-        with KodiVideoDB(lock=False) as kodidb:
-            file_id = kodidb.file_id_from_id(kodi_id, kodi_type)
-            if file_id is None:
-                return
-            if kodidb.get_resume(file_id):
-                # We do have an existing bookmark entry - not toggling to
-                # either watched or unwatched on the Plex side
-                return
-            playcount = kodidb.get_playcount(file_id) or 0
     if app.PLAYSTATE.item and kodi_id == app.PLAYSTATE.item.kodi_id and \
             kodi_type == app.PLAYSTATE.item.kodi_type:
         # Kodi updates an item immediately after playback. Hence we do NOT
         # increase or decrease the viewcount
         return
-    # Send notification to the server.
     with PlexDB(lock=False) as plexdb:
         db_item = plexdb.item_by_kodi_id(kodi_id, kodi_type)
+    if playcount is None:
+        # "Reset resume position", Kodi's playstate after a playback or
+        # changed details (a user rating, art, an add-on's SetMovieDetails)
+        if db_item and kodi_type in (v.KODI_TYPE_MOVIE, v.KODI_TYPE_EPISODE):
+            plex_id = db_item['plex_id']
+            if not kodi_resume.knew(plex_id):
+                LOG.debug('Kodi had no resume point of Plex item %s: no reset',
+                          plex_id)
+                return
+            # Off the monitor: up to 3 requests to the PMS, and Kodi announces
+            # the reset before it commits it
+            kodi_resume.change_begins(plex_id)
+            task = backgroundthread.FunctionAsTask(
+                _reset_resume_point, None, kodi_id, kodi_type, plex_id)
+            backgroundthread.BGThreader.addTask(task)
+        return
+    if kodi_type in (v.KODI_TYPE_SHOW, v.KODI_TYPE_SEASON):
+        # Kodi announces each episode it marks as well: a scrobble of the
+        # show or season too counted every episode twice on the PMS
+        return
     if not db_item:
         LOG.error("Could not find plex_id in plex database for a "
                   "video library update")
         return
     # notify the server
-    if playcount > 0:
-        PF.scrobble(db_item['plex_id'], 'watched')
-    else:
-        PF.scrobble(db_item['plex_id'], 'unwatched')
+    kodi_resume.change_begins(db_item['plex_id'])
+    try:
+        if playcount > 0:
+            PF.scrobble(db_item['plex_id'], 'watched')
+        else:
+            PF.scrobble(db_item['plex_id'], 'unwatched')
+    finally:
+        kodi_resume.change_ends(db_item['plex_id'])
+
+
+def _reset_resume_point(kodi_id, kodi_type, plex_id):
+    """
+    Removes the PMS' resume point of an item whose resume point Kodi had and
+    does not have any more. The PMS ignores a resume point of less than a
+    minute or so (/:/progress with time=0 changes nothing), only unscrobble
+    removes it, together with the watched state. A watched item is scrobbled
+    again, its view count is 1 afterwards. Nothing is sent if the PMS has no
+    resume point either.
+    """
+    try:
+        # Kodi announced the reset before it committed it
+        if app.APP.monitor.waitForAbort(RESET_WAIT):
+            return
+        with KodiVideoDB(lock=False) as kodidb:
+            file_id = kodidb.file_id_from_id(kodi_id, kodi_type)
+            if file_id is None or kodidb.get_resume(file_id):
+                return
+        xml = PF.GetPlexMetadata(plex_id)
+        try:
+            api = API(xml[0])
+        except (TypeError, IndexError):
+            LOG.error('Could not get the playstate of Plex item %s', plex_id)
+            return
+        if not api.resume_point():
+            return
+        LOG.info('Removing the resume point of Plex item %s', plex_id)
+        PF.scrobble(plex_id, 'unwatched')
+        if api.viewcount():
+            PF.scrobble(plex_id, 'watched')
+        kodi_resume.forget(plex_id)
+    except Exception:
+        LOG.exception('Could not remove the resume point of Plex item %s',
+                      plex_id)
+    finally:
+        kodi_resume.change_ends(plex_id)
 
 
 class InitVideoStreams(backgroundthread.Task):

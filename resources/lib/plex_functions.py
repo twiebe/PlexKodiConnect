@@ -660,6 +660,107 @@ def _plex_ids_on_pms(plex_ids):
             if child.get('ratingKey')}
 
 
+LISTING_ARGS = {'checkFiles': 0, 'includeExtras': 0, 'includeRelated': 0,
+                'includeReviews': 0, 'skipRefresh': 1}
+
+
+def _listing(url, parameters):
+    """
+    The PMS' answer to URL as XML, None if it did not answer with one
+    """
+    response = DU().downloadUrl(url, parameters=parameters,
+                                return_response=True)
+    status = getattr(response, 'status_code', None)
+    if status != 200:
+        LOG.warn('Could not get %s: %s', url, status or response)
+        return None
+    try:
+        return utils.etree.fromstring(response.content)
+    except utils.ParseError:
+        LOG.error('Could not parse the answer for %s', url)
+        return None
+
+
+def in_progress(section_id, plex_type):
+    """
+    The items of PLEX_TYPE in library section SECTION_ID with a resume point
+    (the watched ones too), as XML, or None
+    """
+    parameters = dict(LISTING_ARGS,
+                      type=v.PLEX_TYPE_NUMBER_FROM_PLEX_TYPE[plex_type],
+                      inProgress=1)
+    return _listing('{server}/library/sections/%s/all' % section_id,
+                    parameters)
+
+
+def recently_viewed(section_id, plex_type, number):
+    """
+    The NUMBER items of PLEX_TYPE in library section SECTION_ID viewed last
+    (watched, marked as watched, or with a resume point set), as XML, or None
+    """
+    parameters = dict(LISTING_ARGS,
+                      type=v.PLEX_TYPE_NUMBER_FROM_PLEX_TYPE[plex_type],
+                      sort='lastViewedAt:desc')
+    parameters['X-Plex-Container-Start'] = 0
+    parameters['X-Plex-Container-Size'] = number
+    return _listing('{server}/library/sections/%s/all' % section_id,
+                    parameters)
+
+
+def watched(section_id, plex_type, count_only=False):
+    """
+    The Plex ids of the watched items of PLEX_TYPE in library section
+    SECTION_ID as a set, or only their number; None if the PMS did not answer
+    """
+    parameters = dict(LISTING_ARGS,
+                      type=v.PLEX_TYPE_NUMBER_FROM_PLEX_TYPE[plex_type],
+                      unwatched=0)
+    url = '{server}/library/sections/%s/all' % section_id
+    plex_ids = set()
+    start = 0
+    while True:
+        parameters['X-Plex-Container-Start'] = start
+        parameters['X-Plex-Container-Size'] = 0 if count_only else 500
+        xml = _listing(url, parameters)
+        if xml is None:
+            return None
+        total = utils.cast(int, xml.get('totalSize'))
+        if count_only:
+            return total
+        plex_ids.update(int(x.get('ratingKey')) for x in xml)
+        start += len(xml)
+        if not len(xml) or total is None or start >= total:
+            return plex_ids
+
+
+def playstates(plex_ids):
+    """
+    The items PLEX_IDS as a list of XML elements, EXISTENCE_BATCH_SIZE per
+    request; items the PMS does not have any more are left out. None if the
+    PMS did not answer
+    """
+    items = []
+    plex_ids = list(plex_ids)
+    for start in range(0, len(plex_ids), EXISTENCE_BATCH_SIZE):
+        batch = plex_ids[start:start + EXISTENCE_BATCH_SIZE]
+        xml = _metadata(batch)
+        if xml is None:
+            # E.g. 404 because the PMS does not have one of them any more
+            batch = plex_ids_on_pms(batch)
+            if batch is None:
+                return None
+            xml = _metadata(sorted(batch)) if batch else []
+            if xml is None:
+                return None
+        items.extend(xml)
+    return items
+
+
+def _metadata(plex_ids):
+    return _listing('{server}/library/metadata/%s'
+                    % ','.join(str(x) for x in plex_ids), LISTING_ARGS)
+
+
 def GetAllPlexChildren(key):
     """
     Returns a list (raw xml API dump) of all Plex children for the key.
