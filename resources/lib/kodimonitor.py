@@ -223,7 +223,7 @@ class KodiMonitor(xbmc.Monitor):
         """
         self._already_slept = False
         # The markers of the item before are no longer the playing item's
-        skin_segments.clear_skin_properties()
+        skin_segments.clear_own_skin_properties()
         # Get the type of media we're playing
         try:
             playerid = data['player']['playerid']
@@ -421,7 +421,7 @@ def _playback_cleanup(ended=False):
     if app.APP.skip_markers_dialog:
         app.APP.skip_markers_dialog.close()
         app.APP.skip_markers_dialog = None
-    skin_segments.clear_skin_properties()
+    skin_segments.clear_own_skin_properties()
     # We might have saved a transient token from a user flinging media via
     # Companion (if we could not use the playqueue to store the token)
     app.CONN.plex_transient_token = None

@@ -69,6 +69,15 @@ def set_skin_properties(plex_id, markers):
     xbmc.executebuiltin('NotifyAll(%s,segments)' % PROVIDER)
 
 
+def clear_own_skin_properties():
+    """
+    Clear the properties unless another add-on set them: Jellyfin for Kodi
+    or JellyCon may just have set theirs for their own item.
+    """
+    if _home().getProperty(PROPERTY + '.provider') in ('', PROVIDER):
+        clear_skin_properties()
+
+
 def clear_skin_properties():
     home = _home()
     home.clearProperty(PROPERTY + '.provider')

@@ -86,6 +86,20 @@ def test_clearing_leaves_the_skin_s_claim(home):
     assert conftest.PROPERTIES == {'segments.skin': 'skin.nightcity'}
 
 
+@pytest.mark.parametrize('provider, kept', [
+    ('plugin.video.jellyfin', True),       # another add-on's, just set for its own item
+    ('plugin.video.jellycon', True),
+    ('plugin.video.plexkodiconnect', False),
+    ('', False),                           # nobody's: left over, cleared
+])
+def test_clearing_own_leaves_another_add_on_s(home, provider, kept):
+    conftest.PROPERTIES.update({'segments.provider': provider, 'segments.outro.start': '525',
+                                'segments.outro.end': '600', 'segments.skin': 'skin.nightcity'})
+    skin_segments.clear_own_skin_properties()
+    assert ('segments.outro.start' in conftest.PROPERTIES) is kept
+    assert conftest.PROPERTIES['segments.skin'] == 'skin.nightcity'
+
+
 @pytest.mark.parametrize('claim, handles', [('skin.nightcity', True), ('skin.confuse', False), ('', False)])
 def test_skin_handles_segments_while_it_is_the_active_skin(home, claim, handles):
     conftest.PROPERTIES['segments.skin'] = claim
@@ -120,3 +134,18 @@ def test_skip_dialog_under_a_skin_that_shows_the_button(monkeypatch, settings, a
     skip_plex_markers.skip_markers(MARKERS[:1], {})
     assert bool(shows) is shown
     assert player.seeks == seeks
+
+
+def test_playback_cleanup_leaves_another_add_on_s(monkeypatch, home):
+    """Player.OnStop of a Jellyfin for Kodi item: its segments stay for the skin."""
+    from resources.lib import kodimonitor
+    monkeypatch.setattr(kodimonitor.app, 'APP', types.SimpleNamespace(skip_markers_dialog=None))
+    monkeypatch.setattr(kodimonitor.app, 'CONN', types.SimpleNamespace(plex_transient_token=None))
+    monkeypatch.setattr(kodimonitor.app, 'PLAYSTATE', types.SimpleNamespace(active_players=set(), item=None))
+    monkeypatch.setattr(kodimonitor.utils, 'delete_temporary_subtitles', lambda: None)
+    conftest.PROPERTIES.update({'segments.provider': 'plugin.video.jellyfin', 'segments.outro.start': '525'})
+    kodimonitor._playback_cleanup()
+    assert conftest.PROPERTIES['segments.outro.start'] == '525'
+    conftest.PROPERTIES['segments.provider'] = 'plugin.video.plexkodiconnect'
+    kodimonitor._playback_cleanup()
+    assert 'segments.outro.start' not in conftest.PROPERTIES
