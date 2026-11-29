@@ -149,3 +149,18 @@ def test_playback_cleanup_leaves_another_add_on_s(monkeypatch, home):
     conftest.PROPERTIES['segments.provider'] = 'plugin.video.plexkodiconnect'
     kodimonitor._playback_cleanup()
     assert 'segments.outro.start' not in conftest.PROPERTIES
+
+
+@pytest.mark.parametrize('enable, auto, published', [
+    ('true', 'false', True),     # a button
+    ('false', 'false', False),   # switched off: no button
+    ('true', 'true', False),     # automatic skip: PKC skips, a button would flash up
+])
+def test_only_marker_types_with_a_button_go_to_the_skin(settings, enable, auto, published):
+    settings['enableSkipIntro'] = enable
+    settings['enableAutoSkipIntro'] = auto
+    settings['enableSkipCredits'] = 'true'
+    settings['enableAutoSkipCredits'] = 'false'
+    kinds = [m[2] for m in skip_plex_markers.button_markers(MARKERS)]
+    assert ('intro' in kinds) is published
+    assert 'credits' in kinds

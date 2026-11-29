@@ -17,7 +17,7 @@ from .downloadutils import DownloadUtils as DU
 from . import utils, timing, plex_functions as PF
 from . import json_rpc as js, playlist_func as PL
 from . import backgroundthread, app, variables as v
-from . import skin_segments
+from . import skin_segments, skip_plex_markers
 from . import exceptions, art_sizes
 from . import upnext
 
@@ -388,7 +388,8 @@ class KodiMonitor(xbmc.Monitor):
             except Exception:
                 LOG.exception('Could not read the markers of %s', plex_id)
                 markers = []
-            skin_segments.set_skin_properties(plex_id, markers)
+            skin_segments.set_skin_properties(
+                plex_id, skip_plex_markers.button_markers(markers))
 
         if playerid == v.KODI_VIDEO_PLAYER_ID:
             task = InitVideoStreams(item)

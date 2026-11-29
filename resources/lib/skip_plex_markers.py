@@ -16,6 +16,21 @@ MARKERS = {
 }
 
 
+def button_markers(markers):
+    """
+    The MARKERS whose type is set to show a skip button: the skin gets no
+    button for a type switched off, and none that flashes up before an
+    automatic skip.
+    """
+    result = []
+    for marker in markers or []:
+        definition = MARKERS.get(marker[2])
+        if definition and utils.settings(definition[1]) == 'true' \
+                and utils.settings(definition[2]) != 'true':
+            result.append(marker)
+    return result
+
+
 def _should_skip_credits_popup():
     """
     Returns True if we should suppress the PKC credits popup.
