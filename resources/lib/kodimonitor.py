@@ -647,26 +647,19 @@ def _videolibrary_onupdate(data):
         LOG.debug("Item is invalid for a Plex playstate update")
         return
     playcount = data.get('playcount')
-    if playcount is None:
-        # "Reset resume position"
-        # Kodi might set as watched or unwatched!
-        with KodiVideoDB(lock=False) as kodidb:
-            file_id = kodidb.file_id_from_id(kodi_id, kodi_type)
-            if file_id is None:
-                return
-            if kodidb.get_resume(file_id):
-                # We do have an existing bookmark entry - not toggling to
-                # either watched or unwatched on the Plex side
-                return
-            playcount = kodidb.get_playcount(file_id) or 0
     if app.PLAYSTATE.item and kodi_id == app.PLAYSTATE.item.kodi_id and \
             kodi_type == app.PLAYSTATE.item.kodi_type:
         # Kodi updates an item immediately after playback. Hence we do NOT
         # increase or decrease the viewcount
         return
-    # Send notification to the server.
     with PlexDB(lock=False) as plexdb:
         db_item = plexdb.item_by_kodi_id(kodi_id, kodi_type)
+    if playcount is None:
+        # "Reset resume position", Kodi's playstate after a playback or
+        # changed details
+        if db_item:
+            _reset_resume_point(kodi_id, kodi_type, db_item['plex_id'])
+        return
     if not db_item:
         LOG.error("Could not find plex_id in plex database for a "
                   "video library update")
@@ -676,6 +669,33 @@ def _videolibrary_onupdate(data):
         PF.scrobble(db_item['plex_id'], 'watched')
     else:
         PF.scrobble(db_item['plex_id'], 'unwatched')
+
+
+def _reset_resume_point(kodi_id, kodi_type, plex_id):
+    """
+    Removes the PMS' resume point of an item whose resume point Kodi does
+    not have any more. The PMS ignores a resume point of less than a minute
+    or so (/:/progress with time=0 changes nothing), only unscrobble removes
+    it, together with the watched state. A watched item is scrobbled again,
+    its view count is 1 afterwards. Nothing is sent if the PMS has no resume
+    point either, e.g. for changed details.
+    """
+    with KodiVideoDB(lock=False) as kodidb:
+        file_id = kodidb.file_id_from_id(kodi_id, kodi_type)
+        if file_id is None or kodidb.get_resume(file_id):
+            return
+    xml = PF.GetPlexMetadata(plex_id)
+    try:
+        api = API(xml[0])
+    except (TypeError, IndexError):
+        LOG.error('Could not get the playstate of Plex item %s', plex_id)
+        return
+    if not api.resume_point():
+        return
+    LOG.info('Removing the resume point of Plex item %s', plex_id)
+    PF.scrobble(plex_id, 'unwatched')
+    if api.viewcount():
+        PF.scrobble(plex_id, 'watched')
 
 
 class InitVideoStreams(backgroundthread.Task):
