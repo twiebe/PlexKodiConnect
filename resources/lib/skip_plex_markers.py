@@ -3,6 +3,7 @@
 import xbmc
 
 from .windows.skip_marker import SkipMarkerDialog
+from .skin_segments import skin_handles_segments
 from . import app, utils, variables as v
 
 
@@ -62,6 +63,10 @@ def skip_markers(markers, markers_hidden):
             return
 
         if app.APP.skip_markers_dialog is None:
+            if utils.settings(marker_definition[2]) != "true" and \
+                    skin_handles_segments():
+                # The skin shows its own skip button (skin_segments.py)
+                return
             # WARNING: This Dialog only seems to work if called from the main
             # thread. Otherwise, onClick and onAction won't work
             app.APP.skip_markers_dialog = SkipMarkerDialog(

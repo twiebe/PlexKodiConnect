@@ -1,0 +1,104 @@
+"""The Plex markers of the playing item for a skin that shows its own skip
+buttons (resources/lib/skin_segments.py, Nightcity's docs/segments.md)."""
+import types
+
+import pytest
+
+from resources.lib import skin_segments, skip_plex_markers
+
+from . import conftest
+
+# API.markers() of an episode: intro, a credits marker inside, the final credits
+MARKERS = [(45.5, 135.5, 'intro', False),
+           (1200.0, 1230.0, 'credits', False),
+           (2458.0, 2520.0, 'credits', True),
+           (600.0, 630.0, 'commercial', False),
+           (300.0, 330.0, 'commercial', False)]
+
+
+@pytest.fixture
+def home(monkeypatch):
+    conftest.PROPERTIES.clear()
+    builtins = []
+    monkeypatch.setattr(skin_segments.xbmc, 'executebuiltin', builtins.append)
+    monkeypatch.setattr(skin_segments.xbmc, 'getSkinDir', lambda: 'skin.nightcity', raising=False)
+    yield builtins
+    conftest.PROPERTIES.clear()
+
+
+def test_properties_of_the_markers():
+    assert skin_segments.skin_properties(5, MARKERS) == {
+        'segments.provider': 'plugin.video.plexkodiconnect',
+        'segments.item': '5',
+        'segments.intro.start': '45.5',
+        'segments.intro.end': '135.5',
+        # the final credits, where the next episode prompt belongs
+        'segments.outro.start': '2458',
+        'segments.outro.end': '2520',
+        'segments.commercial.start': '300',
+        'segments.commercial.end': '330',
+    }
+
+
+def test_credits_without_final_ones_take_the_first():
+    markers = [(1300.0, 1330.0, 'credits', False), (1200.0, 1230.0, 'credits', False)]
+    properties = skin_segments.skin_properties(5, markers)
+    assert (properties['segments.outro.start'], properties['segments.outro.end']) == ('1200', '1230')
+
+
+def test_no_markers_name_the_item_only():
+    assert skin_segments.skin_properties(5, []) == {
+        'segments.provider': 'plugin.video.plexkodiconnect', 'segments.item': '5'}
+
+
+def test_setting_replaces_the_item_before_and_tells_the_skin(home):
+    conftest.PROPERTIES.update({'segments.outro.start': '500', 'segments.outro.end': '600',
+                                'segments.skin': 'skin.nightcity'})
+    skin_segments.set_skin_properties(6, MARKERS[:1])
+    assert conftest.PROPERTIES == {
+        'segments.skin': 'skin.nightcity', 'segments.provider': 'plugin.video.plexkodiconnect',
+        'segments.item': '6', 'segments.intro.start': '45.5', 'segments.intro.end': '135.5'}
+    assert home == ['NotifyAll(plugin.video.plexkodiconnect,segments)']
+
+
+def test_clearing_leaves_the_skin_s_claim(home):
+    skin_segments.set_skin_properties(5, MARKERS)
+    conftest.PROPERTIES['segments.skin'] = 'skin.nightcity'
+    skin_segments.clear_skin_properties()
+    assert conftest.PROPERTIES == {'segments.skin': 'skin.nightcity'}
+
+
+@pytest.mark.parametrize('claim, handles', [('skin.nightcity', True), ('skin.confuse', False), ('', False)])
+def test_skin_handles_segments_while_it_is_the_active_skin(home, claim, handles):
+    conftest.PROPERTIES['segments.skin'] = claim
+    assert skin_segments.skin_handles_segments() is handles
+
+
+class Player(object):
+    def __init__(self):
+        self.seeks = []
+
+    def getTime(self):
+        return 60.0
+
+    def seekTime(self, seconds):
+        self.seeks.append(seconds)
+
+
+@pytest.mark.parametrize('auto, skin, shown, seeks', [
+    ('false', True, False, []),        # the skin shows its own button
+    ('false', False, True, []),        # PKC's dialog, as before
+    ('true', True, False, [135.5]),    # automatic skipping stays
+])
+def test_skip_dialog_under_a_skin_that_shows_the_button(monkeypatch, settings, auto, skin, shown, seeks):
+    shows = []
+    player = Player()
+    settings['enableSkipIntro'] = 'true'
+    settings['enableAutoSkipIntro'] = auto
+    monkeypatch.setattr(skip_plex_markers, 'skin_handles_segments', lambda: skin)
+    monkeypatch.setattr(skip_plex_markers.SkipMarkerDialog, 'show', lambda self: shows.append(True))
+    monkeypatch.setattr(skip_plex_markers.app, 'APP', types.SimpleNamespace(player=player, skip_markers_dialog=None))
+    monkeypatch.setattr('resources.lib.windows.skip_marker.app.APP', skip_plex_markers.app.APP)
+    skip_plex_markers.skip_markers(MARKERS[:1], {})
+    assert bool(shows) is shown
+    assert player.seeks == seeks
