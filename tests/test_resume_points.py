@@ -7,7 +7,8 @@ import sqlite3
 
 import pytest
 
-from resources.lib import kodimonitor, plex_functions as PF
+from resources.lib import kodimonitor, kodi_resume, backgroundthread, \
+    plex_functions as PF
 from resources.lib.library_sync import resume_sync
 from tests import plex
 from tests.test_sync_hangs import run_sync
@@ -63,6 +64,20 @@ def pms(pkc, dbs, monkeypatch):
     fake.refreshes = []
     monkeypatch.setattr(resume_sync, 'update_kodi_library',
                         lambda **kwargs: fake.refreshes.append(kwargs))
+    # The resets run right away, not in the background
+    fake.tasks = []
+
+    def add_task(task):
+        fake.tasks.append(task)
+        task.run()
+
+    monkeypatch.setattr(backgroundthread.BGThreader, 'addTask', add_task)
+    monkeypatch.setattr(kodimonitor, 'RESET_WAIT', 0)
+    monkeypatch.setattr(kodi_resume, 'KNOWN', set())
+    monkeypatch.setattr(kodi_resume, 'CHANGED', {})
+    monkeypatch.setattr(kodi_resume, 'PENDING', set())
+    # As after the full sync
+    resume_sync.remember_kodi_resume_points()
     return fake
 
 
@@ -172,6 +187,64 @@ def test_an_item_pkc_did_not_sync_is_left_alone(pms, dbs):
     assert pms.scrobbles == []
 
 
+def test_the_reset_runs_off_the_monitor(pms, dbs):
+    remove_bookmark(dbs, 2)
+    kodimonitor._videolibrary_onupdate({'id': kodi_id(dbs, 2), 'type': 'movie'})
+    assert len(pms.tasks) == 1
+    assert pms.scrobbles == [(2, 'unwatched')]
+
+
+def test_changed_details_of_an_item_kodi_had_no_resume_point_of(pms, dbs):
+    # Another client started movie 4 since the last sync, then Kodi announces
+    # e.g. a new user rating: Kodi never had that resume point
+    set_on_pms(pms, 4, viewOffset=OFFSET, viewCount=1)
+    kodimonitor._videolibrary_onupdate({'id': kodi_id(dbs, 4), 'type': 'movie'})
+    assert pms.scrobbles == []
+    assert pms.tasks == []
+
+
+def test_the_item_kodi_plays_is_no_reset(pms, dbs):
+    # A playlist moves on: Kodi updates the item it played before, PKC
+    # already plays the next one
+    kodi_resume.forget(2)
+    remove_bookmark(dbs, 2)
+    kodimonitor._videolibrary_onupdate({'id': kodi_id(dbs, 2), 'type': 'movie'})
+    assert pms.scrobbles == []
+
+
+def test_a_resume_point_of_our_own_playback_can_be_reset(pms, dbs):
+    kodi_resume.forget(4)
+    set_on_pms(pms, 4, viewOffset=OFFSET)
+    kodi_resume.note(4)
+    kodimonitor._videolibrary_onupdate({'id': kodi_id(dbs, 4), 'type': 'movie'})
+    assert pms.scrobbles == [(4, 'unwatched')]
+
+
+def test_a_failing_reset_is_logged(pms, dbs, monkeypatch):
+    def fail(plex_id, state):
+        raise ValueError('broken')
+
+    monkeypatch.setattr(PF, 'scrobble', fail)
+    remove_bookmark(dbs, 2)
+    kodimonitor._videolibrary_onupdate({'id': kodi_id(dbs, 2), 'type': 'movie'})
+    assert kodi_resume.PENDING == set()
+
+
+def test_a_reset_during_a_sync_run_is_not_overwritten(pms, dbs, monkeypatch):
+    # The PMS answers with the resume point before it got the reset
+    in_progress = PF.in_progress
+
+    def reset_meanwhile(section_id, plex_type):
+        xml = in_progress(section_id, plex_type)
+        remove_bookmark(dbs, 2)
+        kodi_resume.change_begins(2)
+        return xml
+
+    monkeypatch.setattr(PF, 'in_progress', reset_meanwhile)
+    resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 2'] == (0, 0)
+
+
 # The PMS to Kodi
 
 def test_a_resume_point_removed_on_the_pms(pms, dbs):
@@ -225,6 +298,48 @@ def test_a_difference_that_stays_is_searched_once(pms, dbs, monkeypatch):
     assert resume_sync.sync_resume_points()
     assert resume_sync.sync_resume_points()
     assert pms.watched_requests == [True, False, True]
+
+
+def test_a_difference_that_stays_is_not_searched_on_changes_elsewhere(pms, dbs, monkeypatch):
+    # Movie 5 watched on the PMS, not synced: the difference stays when
+    # another client watches movie 4
+    monkeypatch.setattr(resume_sync, 'plex_ids_watched',
+                        lambda plex_type, section_ids=None: {1, 3})
+    set_on_pms(pms, 5, viewCount=1)
+    resume_sync.sync_resume_points()
+    set_on_pms(pms, 4, viewCount=1, lastViewedAt=plex.UPDATED_AT + 50)
+    monkeypatch.setattr(resume_sync, 'plex_ids_watched',
+                        lambda plex_type, section_ids=None: {1, 3, 4})
+    resume_sync.sync_resume_points()
+    assert pms.watched_requests == [True, False, True]
+
+
+def test_a_difference_that_stays_is_searched_again_after_the_full_sync_interval(
+        pms, dbs, monkeypatch, pkc):
+    monkeypatch.setattr(resume_sync, 'plex_ids_watched',
+                        lambda plex_type, section_ids=None: {1, 3})
+    set_on_pms(pms, 5, viewCount=1)
+    resume_sync.sync_resume_points()
+    pkc.SYNC.full_sync_intervall = 60
+    difference, searched = resume_sync.LAST_SEARCH['movie']
+    resume_sync.LAST_SEARCH['movie'] = (difference, searched - 61)
+    resume_sync.sync_resume_points()
+    assert pms.watched_requests == [True, False, True, False]
+
+
+def test_a_section_that_does_not_answer_is_left_out(pms, dbs, pkc, monkeypatch):
+    # E.g. deleted on the PMS, or refused after a Plex Home user switch
+    other = plex.plex_section(section_id=99)
+    pkc.SYNC.sections.append(other)
+    in_progress = PF.in_progress
+    monkeypatch.setattr(PF, 'in_progress', lambda section_id, plex_type: None
+                        if section_id == 99 else in_progress(section_id, plex_type))
+    set_on_pms(pms, 4, viewOffset=120000)
+    set_on_pms(pms, 1, viewCount=None, lastViewedAt=None)
+    assert resume_sync.sync_resume_points()
+    assert kodi_state(dbs)['Movie 4'] == (0, 120)
+    # No search for unwatched items: the counts lack a section
+    assert False not in pms.watched_requests
 
 
 def test_no_change_no_refresh(pms, dbs):
@@ -303,3 +418,19 @@ def test_back_at_kodi_the_resume_points_are_synced_at_once(pkc, method, monkeypa
     pkc.SYNC.run_resume_sync = False
     monitor.onNotification('xbmc', method, 'null')
     assert pkc.SYNC.run_resume_sync
+
+
+def test_the_resume_sync_runs_every_interval(pkc):
+    pkc.SYNC.run_resume_sync = False
+    schedule = resume_sync.Schedule(1000)
+    assert not schedule.due(1000 + resume_sync.INTERVAL, False)
+    assert schedule.due(1001 + resume_sync.INTERVAL, False)
+
+
+def test_the_resume_sync_waits_after_a_playback(pkc):
+    # Not right at the stop, racing the stop's report to the PMS
+    pkc.SYNC.run_resume_sync = False
+    schedule = resume_sync.Schedule(1000)
+    assert not schedule.due(1000 + 10 * resume_sync.INTERVAL, True)
+    assert not schedule.due(1001 + 10 * resume_sync.INTERVAL, False)
+    assert schedule.due(1001 + 11 * resume_sync.INTERVAL, False)

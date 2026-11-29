@@ -4,6 +4,6 @@ from .websocket import store_websocket_message, process_websocket_messages, \
     WEBSOCKET_MESSAGES, PLAYSTATE_SESSIONS
 from .common import update_kodi_library, PLAYLIST_SYNC_ENABLED
 from .additional_metadata import MetadataThread, ProcessMetadataTask
-from .resume_sync import sync_resume_points, \
-    INTERVAL as RESUME_SYNC_INTERVAL
+from .resume_sync import sync_resume_points, remember_kodi_resume_points, \
+    Schedule as ResumeSyncSchedule
 from .sections import force_full_sync, delete_files, clear_window_vars

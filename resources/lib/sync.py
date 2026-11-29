@@ -95,6 +95,7 @@ class Sync(backgroundthread.KillableThread):
         self.last_full_sync = timing.unix_timestamp()
         if not successful:
             LOG.warn('Could not finish scheduled full sync')
+        self.remember_kodi_resume_points()
         app.APP.resume_metadata_thread()
         app.APP.resume_caching_thread()
 
@@ -177,12 +178,21 @@ class Sync(backgroundthread.KillableThread):
                 pass
             LOG.info("###===--- Sync Thread Stopped ---===###")
 
+    @staticmethod
+    def remember_kodi_resume_points():
+        """The resume points Kodi has now, for kodimonitor's resets"""
+        try:
+            library_sync.remember_kodi_resume_points()
+        except Exception:
+            LOG.exception('Could not read the resume points of Kodi')
+
     def _run_internal(self):
         install_sync_done = utils.settings('SyncInstallRunDone') == 'true'
         playlist_monitor = None
         initial_sync_done = False
         last_websocket_processing = 0
-        last_resume_sync = timing.unix_timestamp()
+        resume_sync_schedule = library_sync.ResumeSyncSchedule(
+            timing.unix_timestamp())
         # Link to Websocket queue
         queue = app.APP.websocket_queue
 
@@ -274,11 +284,7 @@ class Sync(backgroundthread.KillableThread):
                     LOG.info('Doing scheduled full library scan')
                     self.start_library_sync()
                 else:
-                    if (not app.APP.is_playing_video and
-                            (app.SYNC.run_resume_sync or
-                             now - last_resume_sync > library_sync.RESUME_SYNC_INTERVAL)):
-                        app.SYNC.run_resume_sync = False
-                        last_resume_sync = now
+                    if resume_sync_schedule.due(now, app.APP.is_playing_video):
                         try:
                             library_sync.sync_resume_points()
                         except Exception:
@@ -295,6 +301,7 @@ class Sync(backgroundthread.KillableThread):
                             library_sync.process_websocket_messages()
                         except Exception:
                             LOG.exception('Could not process the PMS messages')
+                        self.remember_kodi_resume_points()
                     # See if there is a PMS message we need to handle
                     try:
                         message = queue.get(block=False)
