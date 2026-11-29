@@ -3,6 +3,7 @@
 import xbmc
 
 from .windows.skip_marker import SkipMarkerDialog
+from .skin_segments import skin_handles_segments
 from . import app, utils, variables as v
 
 
@@ -13,6 +14,21 @@ MARKERS = {
     'credits': (utils.lang(30526), 'enableSkipCredits', 'enableAutoSkipCredits'),  # Skip credits
     'commercial': (utils.lang(30530), 'enableSkipCommercials', 'enableAutoSkipCommercials'),  # Skip commercial
 }
+
+
+def button_markers(markers):
+    """
+    The MARKERS whose type is set to show a skip button: the skin gets no
+    button for a type switched off, and none that flashes up before an
+    automatic skip.
+    """
+    result = []
+    for marker in markers or []:
+        definition = MARKERS.get(marker[2])
+        if definition and utils.settings(definition[1]) == 'true' \
+                and utils.settings(definition[2]) != 'true':
+            result.append(marker)
+    return result
 
 
 def _should_skip_credits_popup():
@@ -62,6 +78,10 @@ def skip_markers(markers, markers_hidden):
             return
 
         if app.APP.skip_markers_dialog is None:
+            if utils.settings(marker_definition[2]) != "true" and \
+                    skin_handles_segments():
+                # The skin shows its own skip button (skin_segments.py)
+                return
             # WARNING: This Dialog only seems to work if called from the main
             # thread. Otherwise, onClick and onAction won't work
             app.APP.skip_markers_dialog = SkipMarkerDialog(

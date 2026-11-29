@@ -17,6 +17,7 @@ from .downloadutils import DownloadUtils as DU
 from . import utils, timing, plex_functions as PF
 from . import json_rpc as js, playlist_func as PL
 from . import backgroundthread, app, variables as v
+from . import skin_segments, skip_plex_markers
 from . import exceptions, art_sizes
 from . import upnext
 
@@ -221,6 +222,8 @@ class KodiMonitor(xbmc.Monitor):
         Unfortunately when using Widgets, Kodi doesn't tell us shit
         """
         self._already_slept = False
+        # The markers of the item before are no longer the playing item's
+        skin_segments.clear_own_skin_properties()
         # Get the type of media we're playing
         try:
             playerid = data['player']['playerid']
@@ -378,6 +381,15 @@ class KodiMonitor(xbmc.Monitor):
         status['playcount'] = item.playcount
         status['external_player'] = app.APP.player.isExternalPlayer() == 1
         LOG.debug('Set the player state: %s', status)
+        if playerid == v.KODI_VIDEO_PLAYER_ID:
+            # Also without markers: the skin sees that the item has none
+            try:
+                markers = item.api.markers()
+            except Exception:
+                LOG.exception('Could not read the markers of %s', plex_id)
+                markers = []
+            skin_segments.set_skin_properties(
+                plex_id, skip_plex_markers.button_markers(markers))
 
         if playerid == v.KODI_VIDEO_PLAYER_ID:
             task = InitVideoStreams(item)
@@ -410,6 +422,7 @@ def _playback_cleanup(ended=False):
     if app.APP.skip_markers_dialog:
         app.APP.skip_markers_dialog.close()
         app.APP.skip_markers_dialog = None
+    skin_segments.clear_own_skin_properties()
     # We might have saved a transient token from a user flinging media via
     # Companion (if we could not use the playqueue to store the token)
     app.CONN.plex_transient_token = None
